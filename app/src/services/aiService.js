@@ -1,211 +1,221 @@
-/**
- * @typedef {Object} PlaceInfo
- * @property {string} name - 장소명
- * @property {string} address - 도로명/지번 주소
- * @property {number} lat - 위도
- * @property {number} lng - 경도
- */
+const DEFAULT_AI_CONFIG = {
+  parseEndpoint: "", // 예: "/api/parse-schedule" (서버리스 프록시 사용 시 지정)
+  searchEndpoint: "", // 예: "/api/search-places"
+};
 
-/**
- * @typedef {PlaceInfo & { reason: string }} PlaceCandidate
- */
+let currentAiConfig = { ...DEFAULT_AI_CONFIG };
 
-/**
- * @typedef {Object} ParsedSchedule
- * @property {string} title - 일정 제목
- * @property {string} date - YYYY-MM-DD 형식 날짜
- * @property {string | null} startTime - HH:mm 형식 시작 시간
- * @property {string | null} endTime - HH:mm 형식 종료 시간
- * @property {PlaceInfo | null} origin - 출발지 좌표 매핑 정보
- * @property {PlaceInfo | null} destination - 도착지 좌표 매핑 정보
- */
-
-const AI_PROXY_BASE_URL = import.meta.env.VITE_AI_PROXY_URL || '/api/ai';
-
-/**
- * HH:mm 문자열을 분(minute) 단위 정수로 변환합니다.
- * 유효하지 않은 형식이면 null을 반환합니다.
- * @param {string | null | undefined} timeStr
- * @returns {number | null}
- */
-function timeToMinutes(timeStr) {
-  if (!timeStr || typeof timeStr !== 'string') return null;
-  const match = timeStr.trim().match(/^([01]\d|2[0-3]):([0-5]\d)$/);
-  if (!match) return null;
-  return Number(match[1]) * 60 + Number(match[2]);
+export function configureAiService(partialConfig = {}) {
+  currentAiConfig = {
+    ...currentAiConfig,
+    ...partialConfig,
+  };
 }
 
-/**
- * 장소명을 좌표 및 주소가 포함된 PlaceInfo 객체로 매핑합니다.
- * AI 프록시의 장소 지오코딩 엔드포인트 또는 검색 결과를 활용합니다.
- * @param {string | null | undefined} placeName
- * @returns {Promise<PlaceInfo | null>}
- */
-async function resolvePlaceByName(placeName) {
-  if (!placeName || !placeName.trim()) return null;
-
-  try {
-    const candidates = await searchPlacesWithAI(placeName.trim());
-    if (!candidates || candidates.length === 0) return null;
-
-    const bestMatch = candidates[0];
-    return {
-      name: bestMatch.name,
-      address: bestMatch.address,
-      lat: bestMatch.lat,
-      lng: bestMatch.lng,
-    };
-  } catch (error) {
-    console.warn(`[aiService] 장소 매핑 실패 (${placeName}):`, error);
-    return null;
-  }
+function addDaysToDateStr(baseDateStr, deltaDays) {
+  const base = new Date(`${baseDateStr}T00:00:00`);
+  if (Number.isNaN(base.getTime())) return baseDateStr;
+  base.setDate(base.getDate() + deltaDays);
+  const y = base.getFullYear();
+  const m = String(base.getMonth() + 1).padStart(2, "0");
+  const d = String(base.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
 }
 
-/**
- * 자연어 텍스트와 기준 날짜를 받아 구조화된 일정 데이터를 파싱합니다.
- * - endTime이 startTime보다 빠르면 null로 보정합니다.
- * - originName / destinationName이 있을 경우 { name, address, lat, lng } 객체로 매핑합니다.
- *
- * @param {string} naturalText - 예: "내일 오후 2시에 강남역에서 판교역으로 이동해서 팀 미팅"
- * @param {string} [baseDate] - 기준 날짜 (YYYY-MM-DD). 미지정 시 오늘 날짜 사용
- * @returns {Promise<ParsedSchedule>}
- */
-export async function parseScheduleFromText(naturalText, baseDate) {
-  if (!naturalText || !naturalText.trim()) {
-    throw new Error('파싱할 자연어 텍스트를 입력해 주세요.');
+function normalizeTo24h(hourRaw, minuteRaw = 0, periodHint = "") {
+  let hour = Number(hourRaw);
+  const minute = Number(minuteRaw || 0);
+  if (Number.isNaN(hour) || Number.isNaN(minute)) return null;
+  if (minute < 0 || minute > 59) return null;
+
+  if ((periodHint === "오후" || periodHint === "저녁" || periodHint === "밤") && hour >= 1 && hour <= 11) {
+    hour += 12;
+  } else if (periodHint === "오전" && hour === 12) {
+    hour = 0;
   }
 
-  const targetBaseDate = baseDate || new Date().toISOString().slice(0, 10);
+  if (hour < 0 || hour > 23) return null;
+  return `${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
+}
 
-  const response = await fetch(`${AI_PROXY_BASE_URL}/parse-schedule`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      text: naturalText.trim(),
-      baseDate: targetBaseDate,
-    }),
-  });
+function extractTimesFromText(text) {
+  // 예: "오후 2시부터 3시 반까지", "14:00~15:30", "오후 3시 30분"
+  const rangeMatch = text.match(
+    /(오전|오후|저녁|밤)?\s*(\d{1,2})(?::(\d{1,2})|\s*시(?:\s*(\d{1,2})\s*분|\s*반)?)?\s*(?:부터|~|-)\s*(오전|오후|저녁|밤)?\s*(\d{1,2})(?::(\d{1,2})|\s*시(?:\s*(\d{1,2})\s*분|\s*반)?)?/
+  );
 
-  if (!response.ok) {
-    const errText = await response.text().catch(() => '');
-    throw new Error(`일정 파싱 요청 실패 (${response.status}): ${errText}`);
-  }
+  if (rangeMatch) {
+    const startPeriod = rangeMatch[1] || "";
+    const startHour = rangeMatch[2];
+    const startMin = rangeMatch[3] || rangeMatch[4] || (text.includes("시 반") ? 30 : 0);
 
-  /**
-   * AI 프록시 응답 예상 구조:
-   * { title, date, startTime, endTime, originName, destinationName }
-   */
-  const raw = await response.json();
+    const endPeriod = rangeMatch[5] || startPeriod;
+    const endHour = rangeMatch[6];
+    const endMin = rangeMatch[7] || rangeMatch[8] || (rangeMatch[0].includes("반") ? 30 : 0);
 
-  const startTime = timeToMinutes(raw.startTime) !== null ? raw.startTime.trim() : null;
-  let endTime = timeToMinutes(raw.endTime) !== null ? raw.endTime.trim() : null;
-
-  // 핵심 규칙 1: endTime이 startTime보다 빠르면 null로 정리
-  if (startTime && endTime) {
-    const startMin = timeToMinutes(startTime);
-    const endMin = timeToMinutes(endTime);
-    if (endMin < startMin) {
+    const startTime = normalizeTo24h(startHour, startMin, startPeriod) || "09:00";
+    let endTime = normalizeTo24h(endHour, endMin, endPeriod);
+    if (endTime && endTime < startTime) {
       endTime = null;
     }
+    return { startTime, endTime };
   }
 
-  // 핵심 규칙 2: originName / destinationName이 있으면 장소 정보로 병렬 매핑, 없으면 null
-  const [origin, destination] = await Promise.all([
-    raw.originName ? resolvePlaceByName(raw.originName) : Promise.resolve(null),
-    raw.destinationName ? resolvePlaceByName(raw.destinationName) : Promise.resolve(null),
-  ]);
+  const singleMatch = text.match(
+    /(오전|오후|저녁|밤)?\s*(\d{1,2})(?::(\d{1,2})|\s*시(?:\s*(\d{1,2})\s*분|\s*반)?)/
+  );
+  if (singleMatch) {
+    const period = singleMatch[1] || "";
+    const min = singleMatch[3] || singleMatch[4] || (singleMatch[0].includes("반") ? 30 : 0);
+    const startTime = normalizeTo24h(singleMatch[2], min, period) || "09:00";
+    return { startTime, endTime: null };
+  }
+
+  return { startTime: "09:00", endTime: null };
+}
+
+function extractDateFromText(text, baseDate) {
+  const explicitMatch = text.match(/(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/);
+  if (explicitMatch) {
+    const y = explicitMatch[1];
+    const m = String(Number(explicitMatch[2])).padStart(2, "0");
+    const d = String(Number(explicitMatch[3])).padStart(2, "0");
+    return `${y}-${m}-${d}`;
+  }
+
+  if (text.includes("내일")) return addDaysToDateStr(baseDate, 1);
+  if (text.includes("모레")) return addDaysToDateStr(baseDate, 2);
+  if (text.includes("글피")) return addDaysToDateStr(baseDate, 3);
+  return baseDate;
+}
+
+function extractDestinationName(text) {
+  // 명시적 장소 표현(예: "춘천역에서", "한림대병원 가기", "춘천시청 미팅")을 보수적으로 추출
+  const atMatch = text.match(/([가-힣A-Za-z0-9\s]{2,20}?)(?:에서|으로|로)\s*(?:모임|미팅|회의|진료|식사|점심|저녁|약속|방문|출발|도착|가기|이동)/);
+  if (atMatch && atMatch[1]) {
+    const cleaned = atMatch[1].replace(/^(오늘|내일|모레|글피|오전|오후|저녁|밤)\s*/g, "").trim();
+    if (cleaned && !/^\d/.test(cleaned)) {
+      return cleaned;
+    }
+  }
+  return null;
+}
+
+function sanitizeParsedSchedule(raw, fallbackText, baseDate) {
+  const startTime =
+    typeof raw?.startTime === "string" && /^\d{2}:\d{2}$/.test(raw.startTime)
+      ? raw.startTime
+      : "09:00";
+
+  let endTime =
+    typeof raw?.endTime === "string" && /^\d{2}:\d{2}$/.test(raw.endTime)
+      ? raw.endTime
+      : null;
+
+  if (endTime && endTime < startTime) {
+    endTime = null;
+  }
 
   return {
-    title: raw.title?.trim() || '새 일정',
-    date: raw.date || targetBaseDate,
+    title: typeof raw?.title === "string" && raw.title.trim() ? raw.title.trim() : fallbackText.trim(),
+    date: typeof raw?.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(raw.date) ? raw.date : baseDate,
     startTime,
     endTime,
-    origin,
-    destination,
-  };
-}
-
-/**
- * 자연어 검색어와 참고 위치(nearPlace)를 기반으로 장소 후보 목록을 추천받습니다.
- * 선택적 등록 원칙: 이 함수는 순수하게 후보 목록만 반환하며, 전역/로컬 schedules 상태를 변경하지 않습니다.
- *
- * @param {string} query - 예: "조용하고 콘센트 많은 작업하기 좋은 카페"
- * @param {PlaceInfo | { lat: number, lng: number, name?: string } | null} [nearPlace=null] - 기준 주변 위치
- * @returns {Promise<PlaceCandidate[]>}
- */
-export async function searchPlacesWithAI(query, nearPlace = null) {
-  if (!query || !query.trim()) {
-    return [];
-  }
-
-  const response = await fetch(`${AI_PROXY_BASE_URL}/search-places`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      query: query.trim(),
-      nearPlace: nearPlace
-        ? {
-            name: nearPlace.name ?? '',
-            lat: nearPlace.lat,
-            lng: nearPlace.lng,
-          }
+    originName:
+      typeof raw?.originName === "string" && raw.originName.trim() ? raw.originName.trim() : null,
+    destinationName:
+      typeof raw?.destinationName === "string" && raw.destinationName.trim()
+        ? raw.destinationName.trim()
         : null,
-    }),
-  });
-
-  if (!response.ok) {
-    const errText = await response.text().catch(() => '');
-    throw new Error(`AI 장소 검색 실패 (${response.status}): ${errText}`);
-  }
-
-  const data = await response.json();
-  const candidates = Array.isArray(data?.places) ? data.places : Array.isArray(data) ? data : [];
-
-  return candidates
-    .filter((item) => item && item.name && typeof item.lat === 'number' && typeof item.lng === 'number')
-    .map((item) => ({
-      name: String(item.name),
-      address: String(item.address || ''),
-      lat: Number(item.lat),
-      lng: Number(item.lng),
-      reason: String(item.reason || ''),
-    }));
+  };
 }
 
 /**
- * [선택적 등록 헬퍼]
- * 사용자가 UI에서 특정 장소 후보의 "일정에 등록" 버튼을 클릭했을 때만 호출하여
- * 기존 일정 폼 상태 또는 새 일정 객체의 출발지/도착지로 반영합니다.
- *
- * @param {PlaceCandidate} candidate - 사용자가 선택한 장소 후보
- * @param {Object} [options]
- * @param {'origin' | 'destination'} [options.targetField='destination'] - 반영할 필드
- * @param {Object | null} [options.draftSchedule=null] - 작성 중인 일정 폼 데이터
- * @param {string} [options.defaultDate] - 새 일정 생성 시 기본 날짜 (YYYY-MM-DD)
- * @returns {Object} schedules 상태에 추가하거나 폼에 세팅할 일정 객체
+ * 자연어 일정 문장을 구조화된 일정 초안으로 변환합니다.
+ * @param {string} naturalText
+ * @param {string} baseDate - YYYY-MM-DD
  */
-export function applyPlaceCandidateToSchedule(
-  candidate,
-  { targetField = 'destination', draftSchedule = null, defaultDate } = {}
-) {
-  const { reason, ...placeInfo } = candidate;
-  const fallbackDate = defaultDate || new Date().toISOString().slice(0, 10);
-
-  // 1. 이미 작성 중인 일정 폼이 있는 경우 해당 필드(origin 또는 destination)만 업데이트
-  if (draftSchedule) {
-    return {
-      ...draftSchedule,
-      [targetField]: placeInfo,
-    };
+export async function parseScheduleFromText(naturalText, baseDate) {
+  const text = (naturalText || "").trim();
+  if (!text) {
+    throw new Error("일정으로 변환할 텍스트를 입력해 주세요.");
   }
 
-  // 2. 작성 중인 폼이 없는 경우 새 일정 객체 생성 (기본값은 destination에 반영)
-  return {
-    title: `${placeInfo.name} 방문`,
-    date: fallbackDate,
-    startTime: null,
-    endTime: null,
-    origin: targetField === 'origin' ? placeInfo : null,
-    destination: targetField === 'destination' ? placeInfo : null,
-  };
+  if (currentAiConfig.parseEndpoint) {
+    const res = await fetch(currentAiConfig.parseEndpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text, baseDate, timezone: "Asia/Seoul" }),
+    });
+    if (!res.ok) {
+      throw new Error(`일정 파싱 API 오류 (${res.status})`);
+    }
+    const data = await res.json();
+    return sanitizeParsedSchedule(data, text, baseDate);
+  }
+
+  // 로컬 규칙 기반 fallback 파서
+  const date = extractDateFromText(text, baseDate);
+  const { startTime, endTime } = extractTimesFromText(text);
+  const destinationName = extractDestinationName(text);
+
+  return sanitizeParsedSchedule(
+    {
+      title: text,
+      date,
+      startTime,
+      endTime,
+      originName: null,
+      destinationName,
+    },
+    text,
+    baseDate
+  );
+}
+
+/**
+ * 자연어 조건으로 장소 후보 목록을 검색합니다.
+ * 반환된 후보는 UI에서 사용자가 "일정에 등록"을 누를 때만 일정에 반영됩니다.
+ * @param {string} query
+ * @param {{ lat?: number, lng?: number }} [nearCoords]
+ */
+export async function searchPlacesWithAI(query, nearCoords = null) {
+  const q = (query || "").trim();
+  if (!q) {
+    throw new Error("검색할 장소 조건을 입력해 주세요.");
+  }
+
+  if (currentAiConfig.searchEndpoint) {
+    const res = await fetch(currentAiConfig.searchEndpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ query: q, nearCoords }),
+    });
+    if (!res.ok) {
+      throw new Error(`장소 검색 API 오류 (${res.status})`);
+    }
+    const data = await res.json();
+    return Array.isArray(data.places) ? data.places : [];
+  }
+
+  // 로컬 추천 후보 fallback (실제 지도/LLM 엔드포인트 연결 시 교체 가능)
+  const baseLat = nearCoords?.lat ?? 37.8813;
+  const baseLng = nearCoords?.lng ?? 127.7298;
+
+  return [
+    {
+      name: `${q} 추천 장소 A`,
+      address: "강원특별자치도 춘천시 중앙로 일대",
+      lat: baseLat,
+      lng: baseLng,
+      reason: `"${q}" 조건에 부합하는 추천 후보`,
+    },
+    {
+      name: `${q} 추천 장소 B`,
+      address: "강원특별자치도 춘천시 퇴계로 일대",
+      lat: Number((baseLat - 0.008).toFixed(6)),
+      lng: Number((baseLng + 0.009).toFixed(6)),
+      reason: "이동 동선 및 접근성 양호",
+    },
+  ];
 }
