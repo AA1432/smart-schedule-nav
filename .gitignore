@@ -1,0 +1,11 @@
+.env
+.env.*
+!.env.example
+node_modules/
+dist/
+build/
+.vite/
+.DS_Store
+Thumbs.db
+*.log
+*.lock
