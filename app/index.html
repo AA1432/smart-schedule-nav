@@ -1,0 +1,344 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>스마트 일정 & 내비게이션</title>
+  <style>
+    :root {
+      --bg: #f4f6f9;
+      --card: #ffffff;
+      --text: #18202c;
+      --muted: #5c6778;
+      --primary: #2563eb;
+      --primary-hover: #1d4ed8;
+      --border: #dce2ec;
+      --success-bg: #ecfdf5;
+      --success-text: #065f46;
+      --warn-bg: #fffbeb;
+      --warn-text: #92400e;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans KR", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.45;
+    }
+
+    header.file-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 14px 20px;
+      background: var(--card);
+      border-bottom: 1px solid var(--border);
+      position: sticky;
+      top: 0;
+      z-index: 10;
+    }
+
+    .file-bar-title {
+      font-weight: 700;
+      font-size: 1.05rem;
+    }
+
+    .file-status {
+      font-size: 0.9rem;
+      color: var(--muted);
+    }
+
+    .file-status strong {
+      color: var(--text);
+    }
+
+    .btn-group {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    button {
+      cursor: pointer;
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--text);
+      padding: 8px 12px;
+      border-radius: 8px;
+      font-size: 0.9rem;
+      font-weight: 600;
+      transition: background 0.15s ease, opacity 0.15s ease;
+    }
+
+    button:hover:not(:disabled) {
+      background: #eef2f7;
+    }
+
+    button.primary {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: #fff;
+    }
+
+    button.primary:hover:not(:disabled) {
+      background: var(--primary-hover);
+    }
+
+    button.danger {
+      color: #b91c1c;
+      border-color: #fecaca;
+      background: #fef2f2;
+    }
+
+    button:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    .banner {
+      margin: 14px 20px 0;
+      padding: 10px 14px;
+      border-radius: 8px;
+      font-size: 0.9rem;
+      display: none;
+    }
+
+    .banner.show { display: block; }
+    .banner.info { background: var(--success-bg); color: var(--success-text); border: 1px solid #a7f3d0; }
+    .banner.warn { background: var(--warn-bg); color: var(--warn-text); border: 1px solid #fde68a; }
+
+    main.layout {
+      display: grid;
+      grid-template-columns: minmax(340px, 440px) 1fr;
+      gap: 20px;
+      padding: 16px 20px 32px;
+      max-width: 1320px;
+      margin: 0 auto;
+    }
+
+    @media (max-width: 900px) {
+      main.layout { grid-template-columns: 1fr; }
+    }
+
+    .panel {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+      margin-bottom: 16px;
+    }
+
+    .panel h2 {
+      margin: 0 0 12px;
+      font-size: 1rem;
+    }
+
+    .field {
+      margin-bottom: 10px;
+    }
+
+    .field label {
+      display: block;
+      font-size: 0.85rem;
+      font-weight: 600;
+      margin-bottom: 4px;
+      color: var(--muted);
+    }
+
+    .row-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+
+    input[type="text"],
+    input[type="date"],
+    input[type="time"],
+    textarea {
+      width: 100%;
+      padding: 8px 10px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      font-size: 0.92rem;
+      font-family: inherit;
+    }
+
+    textarea {
+      min-height: 70px;
+      resize: vertical;
+    }
+
+    .candidate-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin-top: 12px;
+    }
+
+    .candidate-item {
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .candidate-meta {
+      font-size: 0.82rem;
+      color: var(--muted);
+    }
+
+    .schedule-list {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .schedule-card {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px;
+      background: #fcfdff;
+    }
+
+    .schedule-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 12px;
+    }
+
+    .schedule-title {
+      font-weight: 700;
+      font-size: 1rem;
+      margin: 0 0 4px;
+    }
+
+    .schedule-time {
+      font-size: 0.88rem;
+      color: var(--primary);
+      font-weight: 600;
+    }
+
+    .schedule-places {
+      margin-top: 8px;
+      font-size: 0.88rem;
+      color: var(--muted);
+    }
+
+    .schedule-actions {
+      margin-top: 10px;
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+  </style>
+</head>
+<body>
+  <header class="file-bar">
+    <div>
+      <div class="file-bar-title">스마트 일정 &amp; 내비게이션</div>
+      <div class="file-status">
+        연결된 로컬 파일: <strong id="boundFileName">연결 안 됨 (다운로드/선택 대기)</strong>
+      </div>
+    </div>
+    <div class="btn-group">
+      <button type="button" id="pickSaveBtn">저장 위치 선택</button>
+      <button type="button" id="loadFileBtn">기존 파일 불러오기</button>
+      <button type="button" id="clearFileBtn" class="danger">파일 연결 해제</button>
+    </div>
+  </header>
+
+  <div id="statusBanner" class="banner" role="status"></div>
+
+  <main class="layout">
+    <section>
+      <!-- 1. 직접 입력 폼 -->
+      <div class="panel">
+        <h2>직접 일정 입력</h2>
+        <form id="manualScheduleForm">
+          <div class="field">
+            <label for="titleInput">일정 내용 *</label>
+            <input type="text" id="titleInput" placeholder="예: 춘천역 미팅 또는 저녁 휴식" required />
+          </div>
+
+          <div class="row-2">
+            <div class="field">
+              <label for="dateInput">날짜 *</label>
+              <input type="date" id="dateInput" required />
+            </div>
+            <div class="field">
+              <label for="startTimeInput">시작 시각 *</label>
+              <input type="time" id="startTimeInput" value="09:00" required />
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="endTimeInput">종료 시각 (선택)</label>
+            <input type="time" id="endTimeInput" />
+          </div>
+
+          <div class="field">
+            <label for="destNameInput">도착지 장소명 (선택)</label>
+            <input type="text" id="destNameInput" placeholder="비워두면 장소 없는 일정으로 저장" />
+          </div>
+
+          <div class="field">
+            <label for="destAddressInput">도착지 주소 (선택)</label>
+            <input type="text" id="destAddressInput" placeholder="예: 강원특별자치도 춘천시 평화로 1" />
+          </div>
+
+          <div class="field">
+            <label for="originNameInput">출발지 장소명 (선택 — 비우면 직전 일정/현재 위치 사용)</label>
+            <input type="text" id="originNameInput" placeholder="지정하지 않으면 자동 결정" />
+          </div>
+
+          <button type="submit" class="primary">직접 일정 저장</button>
+        </form>
+      </div>
+
+      <!-- 2. AI 텍스트 입력 폼 -->
+      <div class="panel">
+        <h2>AI 텍스트 일정 저장</h2>
+        <form id="aiTextForm">
+          <div class="field">
+            <label for="aiTextInput">자연어 일정 문장</label>
+            <textarea id="aiTextInput" placeholder="예: 내일 오후 2시부터 3시 반까지 춘천시청 회의"></textarea>
+          </div>
+          <button type="submit" class="primary">AI로 일정 초안 생성 및 저장</button>
+        </form>
+      </div>
+
+      <!-- 3. AI 장소 검색 패널 -->
+      <div class="panel">
+        <h2>AI 장소 검색 (선택적 등록)</h2>
+        <form id="aiPlaceSearchForm">
+          <div class="field">
+            <label for="placeQueryInput">검색 조건</label>
+            <input type="text" id="placeQueryInput" placeholder="예: 춘천역 근처 주차 편한 카페" />
+          </div>
+          <button type="submit">AI 장소 검색</button>
+        </form>
+        <div id="placeCandidates" class="candidate-list"></div>
+      </div>
+    </section>
+
+    <section>
+      <!-- 우측: 정렬된 일정 목록 -->
+      <div class="panel">
+        <h2>일정 목록 (날짜 · 시작 시각 순)</h2>
+        <div id="scheduleList" class="schedule-list"></div>
+      </div>
+    </section>
+  </main>
+
+  <script type="module" src="./src/app.js"></script>
+</body>
+</html>
